@@ -159,6 +159,23 @@ URB completions run in interrupt context; the work that needs to sleep
 (stopping the session after repeated URB errors) runs from
 ``stream_work``.
 
+Level meters
+============
+
+The read-only, volatile PCM controls ``Capture Meter Peak``,
+``Capture Meter RMS`` and ``Capture Meter Overs`` have matching
+``Playback`` controls. Each returns twelve integers in device order,
+excluding the host FX pair. Peak and RMS are linear magnitudes from
+zero to 0x7fffff (0 dBFS). Overs gives the longest run of consecutive
+full-scale samples on the PCM stream, capped at 65535. Capture runs
+even when only playback is open. Playback is measured at USB completion
+because the application can update a buffer already in flight.
+
+Each read starts a new interval for that control. Use a single
+reader, since concurrent readers split the intervals. Once the last
+interval has been read, idle streams return zero. This implementation
+does not access the hardware meter endpoint or measure mixer outputs.
+
 Mixer state across re-probes and resume
 =======================================
 

@@ -7,7 +7,8 @@
  * the card lifecycle (probe/disconnect/PM/module entry).
  *
  * See babyfacepro.h for the shared device state and register map,
- * and babyfacepro-ctl.c for the ALSA control surface.
+ * babyfacepro-ctl.c for the ALSA control surface and
+ * babyfacepro-meter.c for the level meters.
  */
 #include <linux/delay.h>
 #include <linux/math64.h>
@@ -714,6 +715,10 @@ static bool babyface_playback_urb(struct snd_usb_babyface *chip,
 	bool played;
 
 	guard(spinlock_irqsave)(&chip->lock);
+	/* ack can update an OUT buffer in flight. Sample it under the
+	 * queue lock at completion, before the refill or silence below.
+	 */
+	bf_meter_account(chip, SNDRV_PCM_STREAM_PLAYBACK, urb);
 	chip->urbs_done[SNDRV_PCM_STREAM_PLAYBACK]++;
 	i = chip->out_head;
 	chip->out_head = (i + 1) % chip->urbs_active;
@@ -758,6 +763,9 @@ static void babyface_complete_in(struct urb *urb)
 		scoped_guard(spinlock_irqsave, &chip->lock)
 			chip->in_done = ktime_get();
 	}
+
+	/* Inputs are live even during playback-only sessions. */
+	bf_meter_account(chip, SNDRV_PCM_STREAM_CAPTURE, urb);
 
 	/* The session outlives a substream that is closed while the other
 	 * direction still runs: close() waits out this RCU section.
@@ -1004,6 +1012,11 @@ static int babyface_stream_start(struct snd_usb_babyface *chip)
 	 * as soon as a URB errors, or through a stream_work still queued.
 	 */
 	bf_urb_err_clear(chip);
+	/* Full-scale runs cannot span sessions or changes of format. */
+	scoped_guard(spinlock_irqsave, &chip->meter_lock) {
+		for (i = 0; i < ARRAY_SIZE(chip->meter); i++)
+			memset(chip->meter[i].run, 0, sizeof(chip->meter[i].run));
+	}
 	/* Mark the session live before the first URB goes out, not once the
 	 * state is restored: the URBs complete while the vendor writes below
 	 * are still running, and ->streaming is what says the session is
@@ -1951,6 +1964,7 @@ static int babyface_probe(struct usb_interface *intf,
 	chip->panel_poll_ms = clamp(panel_poll_ms, 10, 1000);
 	mutex_init(&chip->mutex);
 	spin_lock_init(&chip->lock);
+	spin_lock_init(&chip->meter_lock);
 	bf_urb_err_clear(chip);
 	INIT_WORK(&chip->stream_work, babyface_stream_work);
 	INIT_DELAYED_WORK(&chip->panel_work, babyface_panel_work);
@@ -2190,6 +2204,12 @@ static int babyface_probe(struct usb_interface *intf,
 		err = bf_eq_reupload(chip);
 	if (err < 0)
 		dev_warn(&intf->dev, "EQ reset failed: %d\n", err);
+
+	err = babyface_create_meters(chip);
+	if (err < 0) {
+		dev_err(&intf->dev, "meter control creation failed: %d\n", err);
+		goto error;
+	}
 
 	bf_midi_create(chip);
 

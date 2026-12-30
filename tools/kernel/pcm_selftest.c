@@ -285,6 +285,15 @@ static void resubmit_failure(void)
 	    BF_URB_ERR_STOP);
 }
 
+static void meter_without_capture(void)
+{
+	struct rig r;
+
+	rig_init(&r, SNDRV_PCM_STREAM_PLAYBACK, 14);
+	babyface_complete_in(&r.urb);
+	chk("input metered without capture", r.chip.metered[1], URB_FRAMES);
+}
+
 static void short_capture(void)
 {
 	struct rig r;
@@ -392,7 +401,7 @@ struct queue {
 	unsigned int head;		/* the URB the device sends next */
 	unsigned long written;		/* frames the application wrote */
 	unsigned long start, heard;	/* first and next frame expected */
-	unsigned int silent, bad;
+	unsigned int silent, bad, meter_bad;
 };
 
 static void queue_init(struct queue *q, bool free_running)
@@ -415,6 +424,7 @@ static void queue_init(struct queue *q, bool free_running)
 		q->urbs[i].context = &q->r.chip;
 		q->urbs[i].transfer_buffer = q->bufs[i];
 		q->urbs[i].transfer_buffer_length = sizeof(q->bufs[i]);
+		q->urbs[i].actual_length = sizeof(q->bufs[i]);
 		q->buf_out[i] = q->bufs[i];
 	}
 }
@@ -438,6 +448,7 @@ static void queue_write(struct queue *q, unsigned int frames)
 static void queue_send(struct queue *q)
 {
 	const u8 *buf = q->bufs[q->head];
+	uint32_t first = word_at(buf, 0);
 	unsigned int f;
 
 	for (f = 0; f < Q_FRAMES; f++) {
@@ -451,6 +462,8 @@ static void queue_send(struct queue *q)
 			q->bad++;
 	}
 	babyface_complete_out(&q->urbs[q->head]);
+	if (q->r.chip.meter_first[SNDRV_PCM_STREAM_PLAYBACK] != first)
+		q->meter_bad++;
 	q->head = (q->head + 1) % Q_URBS;
 }
 
@@ -490,6 +503,9 @@ static void late_queue(void)
 		queue_write(&q, 11);
 		queue_send(&q);
 	}
+	chk("late queue: meter sees completed buffer", q.meter_bad, 0);
+	chk("late queue: metered once per frame", q.r.chip.metered[0],
+	    404 * Q_FRAMES);
 	chk("late queue: frames in order", q.bad, 0);
 	chk("late queue: no hole", q.silent, Q_FRAMES);
 	chk("late queue: every frame sent", q.heard, 401 * Q_FRAMES);
@@ -640,6 +656,7 @@ int main(void)
 	error_runs();
 	killed_urbs();
 	resubmit_failure();
+	meter_without_capture();
 	short_capture();
 	late_queue();
 	capture_start();

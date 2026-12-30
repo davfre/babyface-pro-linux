@@ -149,6 +149,8 @@ struct snd_usb_babyface {
 	ktime_t in_done;
 	unsigned int out_inflight;
 	unsigned int urbs_done[2];
+	unsigned int metered[2];
+	uint32_t meter_first[2];
 	unsigned int capture_skip;
 	unsigned int out_head;
 	struct bf_out_slot {
@@ -165,3 +167,15 @@ struct snd_usb_babyface {
 	unsigned int urb_frames;
 	unsigned int urbs_active;
 };
+
+/* Record what reached the meter before the completion handler refills
+ * the buffer. meter_selftest.c exercises the actual meter math.
+ */
+static inline void bf_meter_account(struct snd_usb_babyface *chip, int dir,
+				    const struct urb *urb)
+{
+	if (urb->status < 0 || urb->actual_length < chip->frame_bytes)
+		return;
+	chip->metered[dir] += urb->actual_length / chip->frame_bytes;
+	memcpy(&chip->meter_first[dir], urb->transfer_buffer, 4);
+}

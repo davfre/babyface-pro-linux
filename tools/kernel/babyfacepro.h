@@ -16,6 +16,7 @@
  * alsactl restores the user's settings);
  * babyfacepro-ctl.c holds the ALSA control surface - the hardware
  * mixer, the front panel and the DSP EQ.
+ * babyfacepro-meter.c exposes the level meters as PCM controls.
  *
  * The protocol (vendor requests + 14x32-bit frame layout) was
  * reverse-engineered from Windows captures and validated on hardware -
@@ -408,6 +409,20 @@ struct bf_out_slot {
 	bool fed;
 };
 
+/* Level meters (babyfacepro-meter.c): one accumulator per PCM
+ * direction, indexed by PCM channel.  Guarded by meter_lock; the URB
+ * completion handlers add to it and a control read drains it.
+ */
+#define BF_METER_CHANNELS		12
+
+struct bf_meter {
+	u32 peak[BF_METER_CHANNELS];	/* largest |sample| */
+	u64 sum_sq[BF_METER_CHANNELS];	/* sum of (|sample| >> 4)^2 */
+	u32 frames;			/* frames in sum_sq */
+	u32 run[BF_METER_CHANNELS];	/* current full-scale run */
+	u32 overs[BF_METER_CHANNELS];	/* longest full-scale run */
+};
+
 struct snd_usb_babyface {
 	struct snd_card *card;
 	struct snd_pcm *pcm;
@@ -611,6 +626,10 @@ struct snd_usb_babyface {
 	/* DSP EQ (babyfacepro-ctl.c), params kept in state */
 	struct bf_eq_channel eq[BF_EQ_CHANNELS];
 	bool eq_stale;			/* an EQ upload failed: send them all again */
+
+	/* level meters (babyfacepro-meter.c), [SNDRV_PCM_STREAM_*] */
+	spinlock_t meter_lock;
+	struct bf_meter meter[2];
 };
 
 struct bf_rate {
@@ -670,5 +689,10 @@ void babyface_panel_work(struct work_struct *work);
 int bf_eq_reupload(struct snd_usb_babyface *chip);
 void bf_eq_defaults(struct snd_usb_babyface *chip);
 int babyface_create_eq(struct snd_usb_babyface *chip);
+
+/* babyfacepro-meter.c */
+void bf_meter_account(struct snd_usb_babyface *chip, int dir,
+		      const struct urb *urb);
+int babyface_create_meters(struct snd_usb_babyface *chip);
 
 #endif /* __BABYFACEPRO_H */
